@@ -22,37 +22,55 @@ var IS_WEB_WORKER = typeof WorkerGlobalScope !== 'undefined' && self instanceof 
 var IS_NODE = !IS_BROWSER_GUI_THREAD && !IS_WEB_WORKER;
 
 function createWorker() {
-	var blob = new Blob([[
+	var workerCode = [
+		"var initDone = false;",
+		"var pendingMessages = [];",
 		"var CMD = {",
-			"init: function(path) {",
-				// TODO: this is kind of dangerous...
-				'importScripts(path.capi);',
-				'importScripts(path.easyapi);',
-				'liblouis.registerLogCallback(function(logLevel, msg){',
-					'self.postMessage({isLog: true, level: liblouis.LOG[logLevel], msg: msg});',
-				'});',
-			"},",
-			"lou: function(data) {",
-				"if(LiblouisEasyApi.prototype.hasOwnProperty(data.fn) && typeof liblouis[data.fn] == 'function') {",	
-					"return liblouis[data.fn].apply(liblouis, data.args);",
-				"}",
-				"return null",
-			"}",
+		"  init: function(path) {",
+		"    importScripts(path.capi);",
+		"    importScripts(path.easyapi);",
+		"    var mod = typeof liblouisBuild === 'function' ? liblouisBuild() : liblouisBuild;",
+		"    if (mod && typeof mod.then === 'function') {",
+		"      mod.then(function(m) {",
+		"        self.liblouisBuild = m;",
+		"        self.liblouis = new LiblouisEasyApi(m);",
+		"        self.liblouis.setLogLevel(self.liblouis.LOG.WARN);",
+		"        self.liblouis.registerLogCallback(function(logLevel, msg) {",
+		"          if (logLevel >= 30000) self.postMessage({isLog: true, level: self.liblouis.LOG[logLevel], msg: msg});",
+		"        });",
+		"        initDone = true;",
+		"        self.postMessage({callId: 0, data: null});",
+		"        for (var i = 0; i < pendingMessages.length; i++) {",
+		"          var pm = pendingMessages[i];",
+		"          var res = CMD.lou(pm.data);",
+		"          self.postMessage({callId: pm.callId, data: res});",
+		"        }",
+		"        pendingMessages = [];",
+		"      });",
+		"      return '__ASYNC__';",
+		"    }",
+		"    self.liblouis.registerLogCallback(function(logLevel, msg) {",
+		"      self.postMessage({isLog: true, level: self.liblouis.LOG[logLevel], msg: msg});",
+		"    });",
+		"    initDone = true;",
+		"  },",
+		"  lou: function(data) {",
+		"    if (self.liblouis && LiblouisEasyApi.prototype.hasOwnProperty(data.fn) && typeof self.liblouis[data.fn] === 'function') {",
+		"      return self.liblouis[data.fn].apply(self.liblouis, data.args);",
+		"    }",
+		"    return null;",
+		"  }",
 		"};",
-
-		"self.onmessage = function (ev) {",
-			"var msg = ev.data;",
-			"if(!msg.cmd || !CMD.hasOwnProperty(msg.cmd)) {",
-				"return;",
-			"}",
-
-			"var res = CMD[msg.cmd](msg.data);",
-			"self.postMessage({",
-				"callId: msg.callId,",
-				"data: res",
-			"});",
+		"self.onmessage = function(ev) {",
+		"  var msg = ev.data;",
+		"  if (!msg.cmd || !CMD.hasOwnProperty(msg.cmd)) return;",
+		"  if (!initDone && msg.cmd !== 'init') { pendingMessages.push(msg); return; }",
+		"  var res = CMD[msg.cmd](msg.data);",
+		"  if (res === '__ASYNC__') return;",
+		"  self.postMessage({callId: msg.callId, data: res});",
 		"};"
-	].join("\n")], { type: "text/javascript" });
+	].join("\n");
+	var blob = new Blob([workerCode], { type: "text/javascript" });
 	return new Worker(window.URL.createObjectURL(blob));
 }
 
@@ -81,6 +99,7 @@ function bindDynLoader(self) {
 var MEM = {
 	// Memory Interface for 16bit Unicode Builds
 	"2": {
+		charSize: 2,
 		getBufferLength: function(buff) {
 			return (buff.length+1)*2;
 		},
@@ -112,6 +131,7 @@ var MEM = {
 
 	// Memory Interface for 32bit Unicode Builds
 	"4": {
+		charSize: 4,
 		getBufferLength: function(buff) {
 			return (buff.length+1)*4;
 		},
@@ -178,7 +198,7 @@ IMPL.lou = {
 	registerLogCallback: function(fn) {
 
 		if(this.capi._log_callback_fn_pointer) {
-			this.capi.Runtime.removeFunction(this.capi._log_callback_fn_pointer);
+			this.capi.removeFunction(this.capi._log_callback_fn_pointer);
 		}
 
 		if(fn === null) {
@@ -186,9 +206,9 @@ IMPL.lou = {
 		}
 
 		var self = this;
-		this.capi._log_callback_fn_pointer = this.capi.Runtime.addFunction(function(logLvl, msg) {
-			fn(logLvl, self.capi.Pointer_stringify(msg));
-		});
+		this.capi._log_callback_fn_pointer = this.capi.addFunction(function(logLvl, msg) {
+			fn(logLvl, self.capi.UTF8ToString(msg));
+		}, 'vii');
 
 		this.capi.ccall('lou_registerLogCallback', 'void', ['pointer'],
 				[this.capi._log_callback_fn_pointer]);
@@ -207,37 +227,23 @@ IMPL.lou = {
 		var mode = 0;
 
 		var inbuff_ptr = this.mem.transfer(this.capi, inbuf);
-		var inbufflen = this.mem.getBufferLength(inbuf);
-
-		// charSize is bytes per widechar: 2 for UTF-16 builds, 4 for UTF-32 builds.
-		var charSize = inbufflen / (inbuf.length + 1);
-
-		// Base output capacity in widechars.
-		var baseCapacity = inbuf.length + 1;
-		// Back-translation can expand output substantially (especially with grade 2
-		// contractions and mode switches). A too-small buffer can corrupt the WASM
-		// heap before liblouis reports failure, so use a large conservative buffer.
-		var outCapacity = backtranslate ? Math.max(baseCapacity * 32, 2048) : baseCapacity;
-		var outbuff_ptr = this.capi._malloc(outCapacity * charSize);
+		var inlen = inbuf.length;
+		var outlen = inlen * 4 + 100;
+		var outbuff_ptr = this.capi._malloc(outlen * this.mem.charSize);
 
 		var bufflen_ptr = this.capi._malloc(4);
 		var strlen_ptr = this.capi._malloc(4);
 
-		// Both values must be in widechars, not bytes.
-		// For UTF-32 builds, each astral character (surrogate pair in JS) is a single
-		// 32-bit widechar, so use the Unicode code-point count rather than the UTF-16
-		// code-unit count (inbuf.length) to avoid over-reading the input buffer.
-		var inLen = charSize === 4 ? Array.from(inbuf).length : inbuf.length;
-		this.capi.setValue(bufflen_ptr, outCapacity, "i32");
-		this.capi.setValue(strlen_ptr, inLen, "i32");
+		this.capi.setValue(bufflen_ptr, outlen, "i32");
+		this.capi.setValue(strlen_ptr, inlen, "i32");
 
 		var success = this.capi.ccall(backtranslate ?
 				'lou_backTranslateString' :
 				'lou_translateString', 'number', ['string',
 				'number', 'number', 'number', 'number',
-				'number', 'number'], [table, inbuff_ptr,
-				strlen_ptr, outbuff_ptr, bufflen_ptr, null,
-				null, mode]);
+				'number', 'number', 'number'], [table, inbuff_ptr,
+				strlen_ptr, outbuff_ptr, bufflen_ptr, 0,
+				0, mode]);
 
 		if(!success) {
 			this.capi._free(outbuff_ptr);
@@ -487,7 +493,11 @@ function LiblouisEasyApi(build) {
 	this.impl = hasLbu(build) ? IMPL.lbu : IMPL.lou;
 	this.mem = this.charSize() === 4 ? MEM["4"] : MEM["2"];
 
-	this.registerLogCallback(null);
+	try {
+		this.registerLogCallback(null);
+	} catch(e) {
+		console.warn("[liblouis] registerLogCallback skipped:", e.message);
+	}
 }
 
 for(i = 0; i < API_METHODS.length; ++i) {
@@ -554,9 +564,12 @@ function node_dirExists(capi, path) {
 
 // create a default instance in browser environments
 if(liblouis.browserGlobal) {
-	if(defaultLiblouisBuild()) {
-		ns.liblouis = new LiblouisEasyApi();
-	}
+	try {
+		var _defaultBuild = defaultLiblouisBuild();
+		if(_defaultBuild && _defaultBuild._lou_version) {
+			ns.liblouis = new LiblouisEasyApi();
+		}
+	} catch(e) { /* module may not be ready in async contexts */ }
 
 	ns.LiblouisEasyApi = LiblouisEasyApi;
 	ns.LiblouisEasyApiAsync = LiblouisEasyApiAsync;

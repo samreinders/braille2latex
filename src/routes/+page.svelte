@@ -10,18 +10,14 @@
 	} from '$lib/helper.js';
 	import { parse } from '$lib/processFile.js';
 	import { ascii2Braille, braille2Ascii } from '$lib/brailleMap.js';
-	import liblouis from 'liblouis/easy-api';
+	import liblouis from '$lib/liblouis-easy-api.js';
 
 	import { base } from '$app/paths';
 
-	// Use liblouis 3.2.0-rc with tables embedded (fixes production gzip issues)
+	// Use liblouis 3.37.0 compiled from source with tables embedded
  	const normalizedBase = base === '/' ? '' : base;
  	const capi_url = `.${normalizedBase}/liblouis/build-tables-embeded-root-utf16.js`;
  	const easyapi_url = `.${normalizedBase}/liblouis/easy-api.js`;
-	console.log(liblouis);
-	console.log(capi_url);
-	console.log(easyapi_url);
-
 	const brailleTables = [
 		{ value: 'en-ueb-g2.ctb', label: 'English UEB Grade 2' },
 		{ value: 'en-ueb-g1.ctb', label: 'English UEB Grade 1' },

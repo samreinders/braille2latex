@@ -1,9 +1,9 @@
 // @ts-nocheck
 import { nemeth_to_latex, ascii2Braille } from './brailleMap';
-import liblouis from 'liblouis/easy-api';
+import liblouis from './liblouis-easy-api.js';
 import { base } from '$app/paths';
 
-// Use liblouis 3.2.0-rc with tables embedded (fixes production gzip issues)
+// Use liblouis 3.37.0 compiled from source with tables embedded
 // Use root-relative URLs so blob workers can resolve them correctly via importScripts()
 const normalizedBase = base === '/' ? '' : base;
 const capi_url = `.${normalizedBase}/liblouis/build-tables-embeded-root-utf16.js`;

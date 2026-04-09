@@ -39,7 +39,19 @@ export function ascii2Braille(input_str) {
 export function braille2Ascii(input_str) {
 	try {
 		if (!UnicodeBraille) return input_str;
-		return UnicodeBraille.toBrailleAscii(input_str);
+		// toBrailleAscii only handles Unicode braille (U+2800-U+28FF).
+		// Non-braille characters (newlines, spaces, etc.) produce "undefined",
+		// so convert character-by-character and pass non-braille through as-is.
+		let result = '';
+		for (const ch of input_str) {
+			const code = ch.charCodeAt(0);
+			if (code >= 0x2800 && code <= 0x28FF) {
+				result += UnicodeBraille.toBrailleAscii(ch);
+			} else {
+				result += ch;
+			}
+		}
+		return result;
 	} catch (error) {
 		console.warn('UnicodeBraille.toBrailleAscii failed:', error);
 		return input_str; // Return original if conversion fails
